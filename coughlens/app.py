@@ -18,6 +18,7 @@ from .report import ReportStore, export_session_pdf
 from .report_settings import ReportSettings, ReportSettingsStore
 from .samples import DEFAULT_SAMPLE_PATH
 from .session import SessionRecorder
+from .sound_alert import SoundAlert
 from .ui import Dashboard
 
 
@@ -153,6 +154,7 @@ class DashboardController(QObject):
         self.sample_path = Path(sample_path)
         self.report_store = ReportStore(report_directory)
         self.settings_store = ReportSettingsStore(settings_path)
+        self._sound_alert = SoundAlert(QApplication.beep)
         self.worker: SessionWorker | None = None
         self.devices: list[InputDevice] = []
         self._stopping = False
@@ -371,7 +373,7 @@ class DashboardController(QObject):
         self.window.update_result(point.seconds, point.score, point.event_count, point.active)
         self.window.set_cough_coverage(self._session.cough_coverage)
         if point.new_event and not self._stopping and self.window.beep_enabled():
-            QApplication.beep()
+            self._sound_alert.play()
 
     @Slot(str, str)
     def _on_end(self, message, state):
@@ -429,7 +431,7 @@ def run_dashboard(audio_path: Path | None = None, *, mute: bool = False,
     controller = DashboardController(window, mute=mute, report_directory=data_directory / "reports",
                                      settings_path=data_directory / "settings.json")
     app.aboutToQuit.connect(controller.shutdown)
-    window.show()
+    window.showMaximized()
     if audio_path is not None:
         QTimer.singleShot(0, lambda: controller.start_file(str(audio_path)))
     return app.exec()

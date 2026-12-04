@@ -50,3 +50,36 @@
 - Added a reproducible Windows packaging build for `dist/CoughLens/CoughLens.exe`. The distribution includes the Python and Qt runtime, pinned YAMNet model, and the three pinned public demo clips. Its `_internal/` directory must travel with the executable.
 - Added a desktop shortcut installer that targets the executable directly. It passes the project directory so existing settings, display preferences, and report history are available in the packaged app. Direct executable launches default to the Windows user's local app data directory. Build output and private runtime data are Git-ignored.
 - All 103 source tests passed. With only Windows system folders on its PATH, the packaged app ran YAMNet on the bundled demo, saved an A4 report, and opened it in the native PDF preview. Verified the bundled LiteRT thread runtime and PDFium DLL loaded from the package. Installed and launched the actual Desktop shortcut and confirmed the packaged dashboard responded.
+
+## 2026-12-04 · Maximized startup and audible detection alerts
+
+- Changed the desktop entry point to open maximized. This applies to the Python launcher and the packaged executable, including the existing desktop shortcut.
+- Reproduced the silent alert at the Windows render endpoint. Qt's default system beep produced no output signal here. The app now plays a short generated PCM tone on a background thread, with an explicit Windows tone as a fallback if waveform playback fails. The checkbox and `--mute` control whether new detections request sound.
+- All 107 tests passed. Rebuilt the Windows executable and opened it from the existing Desktop shortcut. Windows confirmed the dashboard was maximized with Sound alerts on. In isolated packaged demo replays, the Realtek output meter registered one 244 ms alert when enabled and zero output when muted.
+
+## 2026-12-04 · Synchronized waveform inspection
+
+- Clicking the Source Stream or Processed Stream waveform zooms both time axes to the same interval. The amplitude scale stays fixed. The inspected traces hold their position while capture and detection continue. A second click or Esc restores the rolling view, and starting a new recording resets the inspection.
+- All 112 tests passed. Native Windows Qt tests exercised clicks on both waveforms and verified that the inspected traces stayed fixed when the live buffer advanced. Rebuilt the Windows executable, verified native replay and waveform rendering, and reopened the dashboard from the existing Desktop shortcut.
+
+## 2026-12-04 · Mouse wheel waveform zoom
+
+- Added wheel-driven horizontal zoom around the pointer on either waveform. The panels share the zoom interval. Scroll up to magnify and down to widen the view or return to the rolling timeline. Inspection retains a bounded copy of the original overview so widening it still shows the relevant audio as the live timeline advances.
+- All 118 tests passed. A native Windows Qt check sent wheel events through the dashboard window with no prior click or modifier. Both plots followed the selected interval and zoomed back out to the current rolling view.
+- Rebuilt the Windows executable and verified that the existing Desktop shortcut opened the updated dashboard.
+
+## 2026-12-04 · Drag to pan a zoomed waveform
+
+- Added grab-and-drag inspection on either waveform while zoomed. Both time axes move together at the same magnification. The hand cursor closes while dragging. Panning stays within the retained overview while capture and detection continue. A click still toggles the zoom, and the wheel still adjusts it.
+- All 124 tests passed. Native Windows Qt verified dragging in both directions, the grab cursor, and the retained time bounds as the live buffer advanced. Verified that the rebuilt executable contains the drag handlers and that the Desktop shortcut opened the updated dashboard.
+
+## 2026-12-04 · Waveform amplitude scale and vertical zoom
+
+- Added normalized amplitude labels every 0.25 at full scale, with finer grid divisions when space allows. The labels adapt to the zoom level so small changes in quiet signals can be read directly.
+- Ctrl+wheel on either waveform changes the shared amplitude range from ±1.00 down to ±0.02 while the time range holds its position. The ordinary wheel and grab-and-drag still control time. Esc resets both axes, and a new session starts at full scale.
+- All 131 tests passed. Native Windows Qt verified that both signed scales updated, the raw and processed traces grew taller, and horizontal zoom and panning still worked independently. Visually checked the default and magnified scale labels.
+- Rebuilt the Windows executable, verified it contains the linked amplitude controls, and opened the updated dashboard from the existing desktop shortcut.
+
+## 2026-12-04 · Dashboard release check
+
+- Reviewed the maximized startup, sound alert, and waveform inspection changes together for publication to `origin/main`. All 131 tests passed. Dependency consistency and Python compilation checks passed.

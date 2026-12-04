@@ -296,6 +296,10 @@ class Dashboard(QMainWindow):
             "Processed Stream", "FILTERED AUDIO", "processedWaveform", "Waiting for processed audio",
             CLINICAL_LIGHT.processed_trace,
         )
+        self._waveform.view_changed.connect(self._processed.set_time_view)
+        self._processed.view_changed.connect(self._waveform.set_time_view)
+        self._waveform.amplitude_view_changed.connect(self._processed.set_amplitude_limit)
+        self._processed.amplitude_view_changed.connect(self._waveform.set_amplitude_limit)
         columns.addWidget(source, 1)
         columns.addWidget(processed, 1)
 
@@ -421,7 +425,7 @@ class Dashboard(QMainWindow):
 
     def _set_tab_order(self):
         controls = (self._settings, self._duration, self._devices, self._refresh, self._file, self._sample,
-                    self._beep, self._start, self._stop, self._reports)
+                    self._beep, self._waveform, self._processed, self._start, self._stop, self._reports)
         for first, second in zip(controls, controls[1:]):
             self.setTabOrder(first, second)
 

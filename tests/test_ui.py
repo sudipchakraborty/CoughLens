@@ -9,8 +9,8 @@ import numpy as np
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QSettings, QTimer, Qt
-from PySide6.QtGui import QAction, QKeySequence
+from PySide6.QtCore import QEvent, QPoint, QPointF, QSettings, QTimer, Qt
+from PySide6.QtGui import QAction, QKeySequence, QMouseEvent, QWheelEvent
 from PySide6.QtTest import QSignalSpy, QTest
 from PySide6.QtWidgets import QApplication, QComboBox, QLabel, QPushButton, QWidget
 
@@ -235,6 +235,174 @@ class DashboardTests(unittest.TestCase):
         self.assertLessEqual(abs(source.width() - processed.width()), 1)
         for waveform in (source, processed):
             self.assertTrue(waveform.parentWidget().rect().contains(waveform.geometry()))
+
+    def test_clicking_either_waveform_locks_both_to_the_same_zoomed_time_range(self):
+        self.window.begin_session("Recording")
+        self.window.show()
+        self.app.processEvents()
+        raw = self.window.findChild(QWidget, "sourceWaveform")
+        filtered = self.window.findChild(QWidget, "processedWaveform")
+        elapsed = self.window.findChild(QLabel, "elapsedValue")
+        samples = np.linspace(-0.5, 0.5, 1200, dtype=np.float32)
+        self.window.append_waveform(samples, 100)
+        self.window.append_processed_waveform(samples * 0.5, 100)
+        self.assertEqual(raw.visible_time_range(), (4.0, 12.0))
+
+        QTest.mouseClick(raw, Qt.MouseButton.LeftButton, pos=raw.rect().center())
+        locked = raw.visible_time_range()
+        self.assertEqual(filtered.visible_time_range(), locked)
+        self.assertAlmostEqual(locked[1] - locked[0], 4.0)
+        self.assertTrue(4.0 < locked[0] < 8.0)
+
+        self.window.append_waveform(samples, 100)
+        self.window.append_processed_waveform(samples * 0.5, 100)
+        self.assertEqual(elapsed.text(), "00:24")
+        self.assertEqual(raw.visible_time_range(), locked)
+        self.assertEqual(filtered.visible_time_range(), locked)
+
+        QTest.mouseClick(filtered, Qt.MouseButton.LeftButton, pos=filtered.rect().center())
+        self.assertEqual(raw.visible_time_range(), (16.0, 24.0))
+        self.assertEqual(filtered.visible_time_range(), raw.visible_time_range())
+
+        QTest.mouseClick(filtered, Qt.MouseButton.LeftButton, pos=filtered.rect().center())
+        self.assertAlmostEqual(filtered.visible_time_range()[1] - filtered.visible_time_range()[0], 4.0)
+        self.assertEqual(raw.visible_time_range(), filtered.visible_time_range())
+
+        self.window.begin_session("New recording")
+        self.assertEqual(raw.visible_time_range(), (0.0, 8.0))
+        self.assertEqual(filtered.visible_time_range(), raw.visible_time_range())
+
+    def test_wheel_zooms_the_shared_time_axis_from_either_waveform(self):
+        self.window.begin_session("Recording")
+        self.window.show()
+        self.app.processEvents()
+        raw = self.window.findChild(QWidget, "sourceWaveform")
+        filtered = self.window.findChild(QWidget, "processedWaveform")
+        samples = np.linspace(-0.5, 0.5, 1200, dtype=np.float32)
+        self.window.append_waveform(samples, 100)
+        self.window.append_processed_waveform(samples * 0.5, 100)
+
+        def wheel(plot, delta):
+            position = QPoint(3 * plot.width() // 4, plot.height() // 2)
+            event = QWheelEvent(QPointF(position), QPointF(plot.mapToGlobal(position)), QPoint(),
+                                QPoint(0, delta), Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier,
+                                Qt.ScrollPhase.NoScrollPhase, False)
+            QApplication.sendEvent(plot, event)
+
+        wheel(raw, 120)
+        first = raw.visible_time_range()
+        self.assertEqual(filtered.visible_time_range(), first)
+        self.assertLess(first[1] - first[0], 8.0)
+        self.assertGreater(first[0], 4.0)
+
+        wheel(filtered, 120)
+        closer = filtered.visible_time_range()
+        self.assertEqual(raw.visible_time_range(), closer)
+        self.assertLess(closer[1] - closer[0], first[1] - first[0])
+
+        self.window.append_waveform(samples, 100)
+        self.window.append_processed_waveform(samples * 0.5, 100)
+        self.assertEqual(raw.visible_time_range(), closer)
+
+        wheel(raw, -120)
+        wider = raw.visible_time_range()
+        self.assertEqual(filtered.visible_time_range(), wider)
+        self.assertGreater(wider[1] - wider[0], closer[1] - closer[0])
+        wheel(filtered, -120)
+        self.assertEqual(raw.visible_time_range(), (16.0, 24.0))
+        self.assertEqual(filtered.visible_time_range(), raw.visible_time_range())
+
+        QTest.mouseClick(raw, Qt.MouseButton.LeftButton, pos=raw.rect().center())
+        clicked = raw.visible_time_range()
+        wheel(filtered, 120)
+        scrolled = filtered.visible_time_range()
+        self.assertEqual(raw.visible_time_range(), scrolled)
+        self.assertLess(scrolled[1] - scrolled[0], clicked[1] - clicked[0])
+
+    def test_control_wheel_zooms_amplitude_together_without_moving_time(self):
+        self.window.begin_session("Recording")
+        self.window.show()
+        self.app.processEvents()
+        raw = self.window.findChild(QWidget, "sourceWaveform")
+        filtered = self.window.findChild(QWidget, "processedWaveform")
+        samples = np.linspace(-0.1, 0.1, 1200, dtype=np.float32)
+        self.window.append_waveform(samples, 100)
+        self.window.append_processed_waveform(samples * 0.5, 100)
+
+        def wheel(plot, delta, modifiers):
+            position = plot.rect().center()
+            event = QWheelEvent(QPointF(position), QPointF(plot.mapToGlobal(position)), QPoint(),
+                                QPoint(0, delta), Qt.MouseButton.NoButton, modifiers,
+                                Qt.ScrollPhase.NoScrollPhase, False)
+            QApplication.sendEvent(plot, event)
+
+        time_range = raw.visible_time_range()
+        control = Qt.KeyboardModifier.ControlModifier
+        wheel(raw, 120, control)
+        self.assertAlmostEqual(raw.amplitude_limit, 1 / 1.5)
+        self.assertEqual(filtered.amplitude_limit, raw.amplitude_limit)
+        self.assertEqual(raw.visible_time_range(), time_range)
+        self.assertEqual(filtered.visible_time_range(), time_range)
+
+        wheel(filtered, 120, control)
+        limit = raw.amplitude_limit
+        self.assertAlmostEqual(limit, 1 / 2.25)
+        self.assertEqual(filtered.amplitude_limit, limit)
+        wheel(raw, 120, Qt.KeyboardModifier.NoModifier)
+        self.assertNotEqual(raw.visible_time_range(), time_range)
+        self.assertEqual(filtered.visible_time_range(), raw.visible_time_range())
+        self.assertEqual(raw.amplitude_limit, limit)
+        self.assertEqual(filtered.amplitude_limit, limit)
+
+        QTest.keyClick(filtered, Qt.Key.Key_Escape)
+        self.assertEqual(raw.visible_time_range(), time_range)
+        self.assertEqual(filtered.visible_time_range(), time_range)
+        self.assertEqual(raw.amplitude_limit, 1.0)
+        self.assertEqual(filtered.amplitude_limit, 1.0)
+
+        wheel(filtered, 120, control)
+        self.assertLess(filtered.amplitude_limit, 1.0)
+        self.window.begin_session("New recording")
+        self.assertEqual(raw.amplitude_limit, 1.0)
+        self.assertEqual(filtered.amplitude_limit, 1.0)
+
+    def test_dragging_either_zoomed_plot_pans_both_time_axes(self):
+        self.window.begin_session("Recording")
+        self.window.show()
+        self.app.processEvents()
+        raw = self.window.findChild(QWidget, "sourceWaveform")
+        filtered = self.window.findChild(QWidget, "processedWaveform")
+        samples = np.linspace(-0.5, 0.5, 1200, dtype=np.float32)
+        self.window.append_waveform(samples, 100)
+        self.window.append_processed_waveform(samples * 0.5, 100)
+        QTest.mouseClick(raw, Qt.MouseButton.LeftButton, pos=raw.rect().center())
+        initial = raw.visible_time_range()
+        width = initial[1] - initial[0]
+
+        def drag(plot, direction):
+            start = plot.rect().center()
+            end = start + QPoint(direction * (plot.width() // 5), 0)
+            before = plot.visible_time_range()
+            QTest.mousePress(plot, Qt.MouseButton.LeftButton, pos=start)
+            self.assertEqual(plot.visible_time_range(), before)
+            move = QMouseEvent(QEvent.Type.MouseMove, QPointF(end), QPointF(plot.mapToGlobal(end)),
+                               Qt.MouseButton.NoButton, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+            QApplication.sendEvent(plot, move)
+            self.assertEqual(plot.cursor().shape(), Qt.CursorShape.ClosedHandCursor)
+            QTest.mouseRelease(plot, Qt.MouseButton.LeftButton, pos=end)
+            self.assertEqual(plot.cursor().shape(), Qt.CursorShape.OpenHandCursor)
+            self.assertEqual(raw.visible_time_range(), filtered.visible_time_range())
+            left, right = plot.visible_time_range()
+            self.assertAlmostEqual(right - left, width)
+            return left
+
+        earlier = drag(raw, 1)
+        self.assertLess(earlier, initial[0])
+        self.assertGreater(drag(filtered, -1), earlier)
+
+        QTest.mouseClick(raw, Qt.MouseButton.LeftButton, pos=raw.rect().center())
+        self.assertEqual(raw.visible_time_range(), (4.0, 12.0))
+        self.assertEqual(filtered.visible_time_range(), raw.visible_time_range())
 
     def test_show_reports_can_request_history_without_an_active_session(self):
         reports = self.window.findChild(QPushButton, "showReportsButton")

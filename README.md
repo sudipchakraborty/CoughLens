@@ -6,7 +6,7 @@ CoughLens is a Python desktop app for exploring cough sounds from a microphone o
 
 ## Windows executable
 
-Open the **CoughLens** desktop shortcut to start the packaged app. The executable runs with the model and demo audio included in the package.
+Open the **CoughLens** desktop shortcut to start the packaged app maximized. The executable runs with the model and demo audio included in the package.
 
 To rebuild the app and recreate the shortcut on a Windows build machine, run these commands from the project folder with 64-bit Python 3.13 available.
 
@@ -29,9 +29,13 @@ First launch installs dependencies and downloads the model and demo clips. Later
 
 - Choose an **Input source** and select **Duration** at the top right. The presets are 10, 20, 30, and 60 seconds. You can type another duration or choose **Continue…** to capture until you press **Stop**. The red indicator flashes twice a second during capture and turns steady green when a timed session completes.
 - Select **Open audio** to analyze a WAV, FLAC, OGG, MP3, or AIFF file at recording speed. The file feeds the graphs silently.
-- Select **Try sample** to repeat a published child-cough clip for the selected duration or until you stop a continuous demo. **Sound alerts** plays the system sound once per new detection.
+- Select **Try sample** to repeat a published child-cough clip for the selected duration or until you stop a continuous demo. **Sound alerts** plays a short tone once per new detection.
 - Select **Refresh** to re-enumerate input endpoints. If a mic fails to open, check Windows microphone access or choose another endpoint.
 - Choose a dashboard profile in **View → Display Profile**. CoughLens remembers the profile and duration in `ui-preferences.ini` beside the launcher.
+
+Scroll up over either waveform to zoom both time axes around the pointer. Scroll down to zoom out and return to the rolling view. While zoomed, grab either waveform with the left mouse button and drag left or right to pan both plots. You can also click a waveform to enter time inspection and click again to return.
+
+Both vertical axes show normalized amplitude. At full scale, the labels are spaced 0.25 apart. Hold **Ctrl** while scrolling up over either waveform to magnify quiet signals in both plots. **Ctrl+scroll down** widens the amplitude range. Press **Esc** while a waveform has focus to reset both axes. Capture and detection continue during inspection.
 
 After a session ends, use **File → Save Raw Audio** to save the latest unfiltered mono audio as a float32 WAV at the input sample rate. CoughLens keeps these samples in a temporary local file until another session begins or the app closes. Save the WAV before starting another session if you want to retain it.
 

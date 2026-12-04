@@ -17,7 +17,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLabel, QPushButton
 
 from coughlens.__main__ import main
-from coughlens.app import DashboardController
+from coughlens.app import DashboardController, run_dashboard
 from coughlens.ui import Dashboard
 
 
@@ -78,6 +78,16 @@ class ControllerTests(unittest.TestCase):
             self.assertEqual(main(["run", "--data-dir", str(data_directory), "--mute"]), 0)
         run.assert_called_once_with(None, mute=True, data_directory=data_directory)
 
+    def test_dashboard_entry_point_opens_maximized(self):
+        with (
+            patch("coughlens.app.QApplication") as app,
+            patch("coughlens.app.Dashboard") as window,
+            patch("coughlens.app.DashboardController"),
+        ):
+            app.return_value.exec.return_value = 0
+            self.assertEqual(run_dashboard(data_directory=self.path.parent), 0)
+        window.return_value.showMaximized.assert_called_once_with()
+
     def wait_for_session(self, controller):
         deadline = time.monotonic() + 3
         while controller.worker is not None and time.monotonic() < deadline:
@@ -89,7 +99,7 @@ class ControllerTests(unittest.TestCase):
         controller = self.controller(mute=False)
         with (
             patch.object(self.window, "capture_duration_seconds", return_value=1),
-            patch.object(QApplication, "beep") as beep,
+            patch("coughlens.app.SoundAlert.play") as beep,
         ):
             self.window.sample_requested.emit()
             self.wait_for_session(controller)
@@ -97,6 +107,15 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(self.window.findChild(QLabel, "peakValue").text(), "85.0%")
         self.assertEqual(self.window.findChild(QLabel, "eventValue").text(), "1")
         self.assertEqual(controller._session.snapshot().duration_seconds, 1.0)
+
+    def test_muted_session_still_detects_cough_without_playing_alert(self):
+        sf.write(self.path, fixture_tone(2400), 8000)
+        controller = self.controller(mute=True)
+        with patch("coughlens.app.SoundAlert.play") as beep:
+            controller.start_file(str(self.path))
+            self.wait_for_session(controller)
+        self.assertEqual(controller._session.snapshot().event_count, 1)
+        beep.assert_not_called()
 
     def test_continue_sample_repeats_until_stop_and_archives_the_session(self):
         sf.write(self.path, fixture_tone(2400), 8000)
