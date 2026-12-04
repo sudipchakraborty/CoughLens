@@ -136,18 +136,22 @@ class MicrophoneSource:
 class FileSource:
     """! Stream decoded audio through the same interface as capture."""
 
-    def __init__(self, path: str | Path, block_ms: int = 50, *, pace: bool = True):
+    def __init__(
+        self, path: str | Path, block_ms: int = 50, *, pace: bool = True, loop: bool = False
+    ):
         """! Configure replay without opening the file yet.
 
         @param path Audio file supported by libsndfile.
         @param block_ms Approximate duration of each replay block in milliseconds.
         @param pace Wait until each block is due on the recording's time axis.
+        @param loop Repeat a nonempty recording on the same time axis.
         """
         if block_ms <= 0:
             raise ValueError("Block duration must be positive")
         self.path = Path(path)
         self._block_ms = block_ms
         self._pace = pace
+        self._loop = loop
         self._stream: sf.SoundFile | None = None
         self.sample_rate = 0
         self._block_size = 0
@@ -178,6 +182,9 @@ class FileSource:
                 time.sleep(wait)
         try:
             frames = self._stream.read(self._block_size, dtype="float32", always_2d=True)
+            if not len(frames) and self._loop and self._stream.frames:
+                self._stream.seek(0)
+                frames = self._stream.read(self._block_size, dtype="float32", always_2d=True)
         except sf.SoundFileError as error:
             raise AudioSourceError(f"Could not read {self.path.name}: {error}") from error
         if not len(frames):

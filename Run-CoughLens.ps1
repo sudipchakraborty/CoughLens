@@ -17,7 +17,7 @@ try {
         python -m venv .venv
         if ($LASTEXITCODE -ne 0) { throw 'Could not create the Python environment.' }
     }
-    $dependencyMarker = '.venv/coughlens-requirements.sha256'
+    $dependencyMarker = Join-Path $PSScriptRoot '.venv/coughlens-requirements.sha256'
     $requirementsHash = (Get-FileHash -LiteralPath 'requirements.txt' -Algorithm SHA256).Hash
     $installedHash = if (Test-Path -LiteralPath $dependencyMarker) {
         Get-Content -LiteralPath $dependencyMarker -TotalCount 1
@@ -25,7 +25,7 @@ try {
     if ($Setup -or $createEnvironment -or $requirementsHash -ne $installedHash) {
         & $environmentPython -m pip install -r requirements.txt
         if ($LASTEXITCODE -ne 0) { throw 'Could not install CoughLens dependencies.' }
-        Set-Content -LiteralPath $dependencyMarker -Value $requirementsHash
+        [System.IO.File]::WriteAllText($dependencyMarker, $requirementsHash, [System.Text.Encoding]::ASCII)
     }
     if ($Setup -or -not (Test-Path -LiteralPath 'models/yamnet.tflite')) {
         & $environmentPython -m coughlens setup --model-only

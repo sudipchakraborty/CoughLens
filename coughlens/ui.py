@@ -1,11 +1,12 @@
-"""Native monitor widgets with no dependency on capture or model code."""
+"""Native CoughLens dashboard receiving audio and results on the GUI thread."""
 
-from collections import deque
+from math import floor, isfinite
 from pathlib import Path
+import re
 
 import numpy as np
-from PySide6.QtCore import QEvent, QPointF, QRectF, QStandardPaths, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QKeySequence, QPainter, QPainterPath, QPen
+from PySide6.QtCore import QEvent, QPointF, QRectF, QSettings, QSignalBlocker, QStandardPaths, Qt, Signal
+from PySide6.QtGui import QActionGroup, QColor, QKeySequence, QPainter, QPainterPath, QPalette, QPen
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -17,84 +18,21 @@ from PySide6.QtWidgets import (
     QLabel,
     QMainWindow,
     QMessageBox,
-    QProgressBar,
     QPushButton,
-    QScrollArea,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
 
+from .display_profiles import CLINICAL_LIGHT, DISPLAY_PROFILES, DisplayProfile
+from .monitor_widgets import AmplitudeMeter, ProcessingLamp, SevenSegmentDisplay, WaveformDisplay
 
-MUTED = "#97adbb"
-TEAL = "#60e5bf"
-BLUE = "#8cb8fe"
-GRID = "#1c3440"
-HORIZON = 8.0
 
-STYLE = """
-QWidget { color: #ebf5f7; font-family: 'Segoe UI'; font-size: 13px; }
-#shell { background: #0a121a; }
-QMenuBar {
-    background: #111e29; border-bottom: 1px solid #253847; padding: 2px 8px;
-}
-QMenuBar::item { background: transparent; padding: 5px 11px; }
-QMenuBar::item:selected, QMenuBar::item:pressed { background: #223b4a; }
-QMenu { background: #111e29; border: 1px solid #365162; padding: 4px; }
-QMenu::item { padding: 6px 24px 6px 12px; }
-QMenu::item:selected { background: #223b4a; }
-QMenu::item:disabled { color: #8497a5; }
-QMenu::separator { background: #253847; height: 1px; margin: 3px 7px; }
-QMessageBox { background: #111e29; }
-QScrollArea#controlsScroll, #controlsSidebar { background: #0a121a; }
-QScrollArea#controlsScroll QScrollBar:vertical { background: #0a121a; width: 9px; }
-QScrollArea#controlsScroll QScrollBar::handle:vertical {
-    background: #365162; border-radius: 4px; min-height: 30px;
-}
-QScrollArea#controlsScroll QScrollBar::handle:vertical:hover { background: #5e8391; }
-QScrollArea#controlsScroll QScrollBar::add-page:vertical,
-QScrollArea#controlsScroll QScrollBar::sub-page:vertical { background: #0a121a; }
-QScrollArea#controlsScroll QScrollBar::add-line:vertical,
-QScrollArea#controlsScroll QScrollBar::sub-line:vertical { height: 0; }
-QFrame#panel { background: #111e29; border: 1px solid #253847; border-radius: 13px; }
-QLabel[role='muted'] { color: #97adbb; }
-QLabel[role='eyebrow'] { color: #a4b8c5; font-size: 11px; font-weight: 700; }
-QLabel[role='title'] { font-size: 28px; font-weight: 700; }
-QLabel[role='section'] { font-size: 16px; font-weight: 700; }
-QLabel[role='plotTitle'] { font-size: 17px; font-weight: 700; }
-QLabel[role='score'] { color: #60e5bf; font-size: 45px; font-weight: 700; }
-QLabel[role='count'] { font-size: 18px; font-weight: 700; }
-QLabel[role='scoreState'] { color: #b8cbd2; }
-QLabel[role='scoreState'][detected='true'] { color: #ffcc7c; font-weight: 700; }
-QLabel[role='hint'] { color: #97adbb; font-size: 12px; }
-QLabel[role='plotHint'] { color: #97adbb; font-family: 'Consolas'; font-size: 11px; }
-QLabel[role='badge'] {
-    background: #192b38; border: 1px solid #345262; border-radius: 8px;
-    color: #b9ced6; font-size: 11px; font-weight: 700; padding: 5px 11px;
-}
-QLabel[role='badge'][state='listening'] { color: #60e5bf; border-color: #356b60; }
-QLabel[role='badge'][state='replaying'] { color: #8cb8fe; border-color: #405980; }
-QLabel[role='badge'][state='error'] { color: #ffb2ab; border-color: #815050; }
-QLabel[role='badge'][state='complete'] { color: #8cb8fe; border-color: #405980; }
-QLabel#sessionStatus { color: #c2d2da; font-size: 12px; }
-QLabel#sessionStatus[state='error'] { color: #ffb2ab; }
-QPushButton, QComboBox {
-    background: #192c3a; border: 1px solid #365162; border-radius: 7px;
-    padding: 6px 9px; min-height: 20px;
-}
-QPushButton { font-weight: 600; }
-QPushButton:hover, QComboBox:hover { background: #223b4a; border-color: #5e8391; }
-QPushButton:focus, QComboBox:focus { border-color: #8cb8fe; }
-QPushButton:disabled, QComboBox:disabled { background: #15232e; color: #8497a5; border-color: #293c48; }
-QPushButton#startButton:enabled { background: #60e5bf; color: #09261e; border-color: #60e5bf; }
-QPushButton#startButton:hover { background: #94f8da; }
-QPushButton#startButton:focus { border: 1px solid #e0fff5; }
-QPushButton#refreshButton { font-size: 12px; min-height: 16px; padding: 2px 7px; }
-QComboBox { padding-right: 21px; }
-QComboBox QAbstractItemView { background: #1a2d3b; selection-background-color: #2b5661; }
-QCheckBox { color: #c9d9e0; spacing: 7px; }
-QProgressBar { background: #1e3543; border: 0; border-radius: 3px; }
-QProgressBar::chunk { background: #60e5bf; border-radius: 3px; }
-"""
+_PROFILE_SETTING = "monitor/displayProfile"
+_DURATION_SETTING = "monitor/captureDurationSeconds"
+_DEFAULT_DURATION = 30
+_MAX_DURATION = 5999
+_CONTINUE_TEXT = "Continue…"
 
 
 def _label(text, role):
@@ -105,20 +43,19 @@ def _label(text, role):
 
 
 def _property(widget, key, value):
-    if widget.property(key) == value:
-        return
-    widget.setProperty(key, value)
-    widget.style().unpolish(widget)
-    widget.style().polish(widget)
-    widget.update()
+    if widget.property(key) != value:
+        widget.setProperty(key, value)
+        widget.style().unpolish(widget)
+        widget.style().polish(widget)
+        widget.update()
 
 
-def _panel(parent):
-    frame = QFrame(parent)
-    frame.setObjectName("panel")
+def _panel(name, margins, spacing):
+    frame = QFrame()
+    frame.setObjectName(name)
     layout = QVBoxLayout(frame)
-    layout.setContentsMargins(15, 13, 15, 13)
-    layout.setSpacing(8)
+    layout.setContentsMargins(*margins)
+    layout.setSpacing(spacing)
     return frame, layout
 
 
@@ -135,139 +72,84 @@ def _menu_action(menu, label, callback, *, shortcut=None, name=""):
 class _PulseMark(QWidget):
     def __init__(self):
         super().__init__()
-        self.setFixedSize(47, 47)
+        self.setFixedSize(46, 46)
+        self.set_colors(CLINICAL_LIGHT.controls["primary"], CLINICAL_LIGHT.controls["primary_text"])
 
-    def paintEvent(self, event):
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setBrush(QColor("#17332f"))
-        painter.setPen(QPen(QColor("#2e574e"), 1))
-        painter.drawRoundedRect(QRectF(0.5, 0.5, 46, 46), 11, 11)
-        path = QPainterPath(QPointF(7, 25))
-        for x, y in ((15, 25), (19, 18), (24, 33), (28, 15), (32, 25), (39, 25)):
-            path.lineTo(x, y)
-        pen = QPen(QColor(TEAL), 1.8)
-        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-        painter.setPen(pen)
-        painter.drawPath(path)
-
-
-class _MonitorPlot(QWidget):
-    """A bounded rolling series with an absolute session-time cursor."""
-
-    def __init__(self, score=False):
-        super().__init__()
-        self._score = score
-        self._points = deque(maxlen=3600)
-        self._time = 0.0
-        self._threshold = 0.5
-        self.setMinimumHeight(123 if score else 166)
-        self.setAccessibleName("Cough score over time" if score else "Audio waveform over time")
-
-    def clear(self):
-        self._points.clear()
-        self._time = 0.0
-        self.update()
-
-    def set_threshold(self, threshold):
-        self._threshold = threshold
-        self.update()
-
-    def add(self, points, time):
-        self._points.extend(points)
-        self._time = max(self._time, time)
-        oldest = self._time - HORIZON - 0.5
-        while self._points and self._points[0][0] < oldest:
-            self._points.popleft()
+    def set_colors(self, face: str, trace: str):
+        self._face = QColor(face)
+        self._trace = QColor(trace)
         self.update()
 
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setBrush(self._face)
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor("#0b1821"))
-        painter.drawRoundedRect(QRectF(self.rect()), 9, 9)
-
-        area = QRectF(40, 12, self.width() - 53, self.height() - 37)
-        painter.setFont(QFont("Consolas", 9))
-        self._draw_grid(painter, area)
-        if self._points:
-            self._draw_trace(painter, area)
-        else:
-            prompt = "Waiting for the first model score" if self._score else "Waiting for audio"
-            prompt_width = painter.fontMetrics().horizontalAdvance(prompt) + 20
-            box = QRectF(area.center().x() - prompt_width / 2, area.center().y() - 11, prompt_width, 22)
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor("#0e202b"))
-            painter.drawRoundedRect(box, 5, 5)
-            painter.setPen(QColor(MUTED))
-            painter.drawText(box, Qt.AlignmentFlag.AlignCenter, prompt)
-
-    def _draw_grid(self, painter, area):
-        for i in range(33):
-            x = area.left() + area.width() * i / 32
-            color = GRID if i % 4 == 0 else "#122630"
-            painter.setPen(QPen(QColor(color), 1))
-            painter.drawLine(QPointF(x, area.top()), QPointF(x, area.bottom()))
-        for i in range(9):
-            y = area.top() + area.height() * i / 8
-            color = "#345360" if i == 4 else GRID if i % 2 == 0 else "#122630"
-            painter.setPen(QPen(QColor(color), 1))
-            painter.drawLine(QPointF(area.left(), y), QPointF(area.right(), y))
-
-        painter.setPen(QColor(MUTED))
-        ticks = ("100", "50", "0") if self._score else ("+1", "0", "−1")
-        for i, tick in enumerate(ticks):
-            y = area.top() + area.height() * i / 2
-            painter.drawText(QRectF(0, y - 8, 33, 16), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, tick)
-        for i, tick in enumerate(("−8 s", "−6 s", "−4 s", "−2 s", "latest")):
-            x = area.left() + area.width() * i / 4
-            left = x if i == 0 else x - 44 if i == 4 else x - 22
-            alignment = Qt.AlignmentFlag.AlignLeft if i == 0 else Qt.AlignmentFlag.AlignRight if i == 4 else Qt.AlignmentFlag.AlignHCenter
-            painter.drawText(QRectF(left, area.bottom() + 3, 44, 18), alignment | Qt.AlignmentFlag.AlignVCenter, tick)
-
-        if self._score:
-            y = area.bottom() - self._threshold * area.height()
-            painter.setPen(QPen(QColor("#ac8050"), 1, Qt.PenStyle.DashLine))
-            painter.drawLine(QPointF(area.left(), y), QPointF(area.right(), y))
-
-    def _draw_trace(self, painter, area):
-        left_time = self._time - HORIZON
-        x_scale = area.width() / HORIZON
-        baseline = area.bottom() if self._score else area.center().y()
-        y_scale = area.height() if self._score else area.height() / 2
-        color = BLUE if self._score else TEAL
-        path = QPainterPath()
-        spread = QPainterPath()
-        painter.save()
-        painter.setClipRect(area)
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-
-        for time, low, high in self._points:
-            x = area.left() + (time - left_time) * x_scale
-            y = baseline - (low + high) * y_scale / 2
-            if path.elementCount() == 0:
-                path.moveTo(x, y)
-            else:
-                path.lineTo(x, y)
-            if not self._score:
-                spread.moveTo(x, baseline - low * y_scale)
-                spread.lineTo(x, baseline - high * y_scale)
-
-        painter.setPen(QPen(QColor("#308371"), 0.85))
-        painter.drawPath(spread)
-        painter.setPen(QPen(QColor(color), 1.55 if self._score else 1.25))
+        painter.drawRoundedRect(QRectF(self.rect()), 11, 11)
+        path = QPainterPath(QPointF(8, 24))
+        for x, y in ((14, 24), (18, 18), (22, 31), (27, 14), (31, 24), (38, 24)):
+            path.lineTo(x, y)
+        painter.setPen(QPen(self._trace, 1.8, Qt.PenStyle.SolidLine,
+                            Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
         painter.drawPath(path)
-        if self._score:
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor(color))
-            painter.drawEllipse(path.currentPosition(), 3.1, 3.1)
-        painter.restore()
 
 
-## @brief Native dashboard that receives data through public methods on the GUI thread.
+## @brief Editable list of capture limits, with zero representing capture until stopped.
+class _CaptureDurationSelector(QComboBox):
+    seconds_changed = Signal(int)
+
+    def __init__(self, seconds: int):
+        super().__init__()
+        self.setEditable(True)
+        self.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        self.setCompleter(None)
+        self.setFixedWidth(106)
+        self.setObjectName("durationSeconds")
+        self.setAccessibleName("Capture duration")
+        self.lineEdit().setAccessibleName("Capture duration in seconds, or continue until stopped")
+        tooltip = "Choose a preset or type 1–5999 seconds. Continue runs until Stop. The demo repeats as needed."
+        self.setToolTip(tooltip)
+        self.lineEdit().setToolTip(tooltip)
+        for preset in (10, 20, 30, 60):
+            self.addItem(f"{preset} s", preset)
+        self.addItem(_CONTINUE_TEXT, 0)
+        self._seconds = seconds
+        self._set_seconds(seconds)
+        self.currentIndexChanged.connect(self._select_preset)
+        self.lineEdit().editingFinished.connect(self.seconds)
+
+    def _select_preset(self, index: int):
+        if index >= 0:
+            self._set_seconds(self.itemData(index))
+
+    def _set_seconds(self, seconds: int):
+        previous = self._seconds
+        self._seconds = seconds
+        index = self.findData(seconds)
+        text = self.itemText(index) if index >= 0 else f"{seconds} s"
+        with QSignalBlocker(self):
+            self.setCurrentIndex(index)
+            self.setEditText(text)
+        if previous != seconds:
+            self.seconds_changed.emit(seconds)
+
+    ## @brief Commit a valid edit, or restore the last valid selection.
+    def seconds(self) -> int:
+        text = self.currentText().strip()
+        if text == _CONTINUE_TEXT:
+            seconds = 0
+        elif match := re.fullmatch(r"([0-9]{1,4})\s*s?", text, flags=re.IGNORECASE):
+            parsed = int(match[1])
+            seconds = parsed if 1 <= parsed <= _MAX_DURATION else self._seconds
+        else:
+            seconds = self._seconds
+        self._set_seconds(seconds)
+        return seconds
+
+
+## @brief Native dashboard consuming audio samples and analysis events from a controller.
 class Dashboard(QMainWindow):
-    ## @brief Start request with the selected audio device index.
+    ## @brief Start a microphone capture with its selected device index.
     start_requested = Signal(object)
     stop_requested = Signal()
     refresh_requested = Signal()
@@ -275,46 +157,273 @@ class Dashboard(QMainWindow):
     sample_requested = Signal()
     ## @brief Request a local PDF of the current session snapshot.
     export_report_requested = Signal()
-    ## @brief Request a text summary for the clipboard.
+    ## @brief Request export of the latest captured source audio as a WAV file.
+    save_audio_requested = Signal()
+    ## @brief Request a copy of the current session summary.
     copy_summary_requested = Signal()
+    ## @brief Open reports from the local session history.
+    report_history_requested = Signal()
+    ## @brief Open the editor for report details used by future scans.
+    settings_requested = Signal()
     closing = Signal()
 
-    def __init__(self, parent=None):
+    ## @param preferences Optional Qt settings store for monitor appearance and duration.
+    def __init__(self, parent=None, *, preferences: QSettings | None = None):
         super().__init__(parent)
+        self._preferences = preferences
         self._active = False
         self._sample_available = False
+        self._audio_save_available = False
         self._audio_time = 0.0
         self._peak = 0.0
-        self.setWindowTitle("CoughLens | Infant cough audio monitor")
-        self.setMinimumSize(840, 620)
+        self.setWindowTitle("CoughLens | Audio event monitor")
+        self.setMinimumSize(840, 590)
         screen = QApplication.primaryScreen()
         available = screen.availableGeometry() if screen else None
         self.resize(min(1260, available.width() - 32) if available else 1260,
-                    min(780, available.height() - 64) if available else 780)
+                    min(760, available.height() - 64) if available else 760)
 
         shell = QWidget()
         shell.setObjectName("shell")
         self.setCentralWidget(shell)
         outer = QVBoxLayout(shell)
-        outer.setContentsMargins(22, 17, 22, 15)
-        outer.setSpacing(13)
+        outer.setContentsMargins(18, 14, 18, 12)
+        outer.setSpacing(11)
         self._add_header(outer)
 
-        columns = QHBoxLayout()
-        columns.setSpacing(13)
-        outer.addLayout(columns, 1)
-        self._add_plots(columns)
-        self._add_sidebar(columns)
+        instrument, panel = _panel("instrument", (14, 13, 14, 14), 11)
+        instrument.setAccessibleName("Audio monitor instruments")
+        outer.addWidget(instrument, 1)
+        self._add_source_controls(panel)
+        self._add_streams(panel)
+        self._add_readouts(panel)
+        self._add_footer(outer)
+        self._add_menus()
+        self._set_tab_order()
+        profile_key = self._preference(_PROFILE_SETTING, CLINICAL_LIGHT.key)
+        self._apply_display_profile(DISPLAY_PROFILES.get(str(profile_key), CLINICAL_LIGHT))
+        self.set_devices([])
+        self.set_model("Audio classifier", 0.5)
+        self.set_status("Choose an input source or open an audio file.")
 
+    def _preference(self, key: str, default):
+        return self._preferences.value(key, default) if self._preferences is not None else default
+
+    def _save_preference(self, key: str, value):
+        if self._preferences is not None:
+            self._preferences.setValue(key, value)
+            self._preferences.sync()
+
+    def _load_duration(self) -> int:
+        try:
+            seconds = int(str(self._preference(_DURATION_SETTING, _DEFAULT_DURATION)))
+        except ValueError:
+            return _DEFAULT_DURATION
+        return seconds if 0 <= seconds <= _MAX_DURATION else _DEFAULT_DURATION
+
+    def _add_header(self, outer):
+        header = QHBoxLayout()
+        header.setSpacing(11)
+        self._mark = _PulseMark()
+        header.addWidget(self._mark, alignment=Qt.AlignmentFlag.AlignVCenter)
+        brand = QVBoxLayout()
+        brand.setSpacing(0)
+        brand.addWidget(_label("CoughLens", "title"))
+        brand.addWidget(_label("Audio event monitor", "muted"))
+        header.addLayout(brand)
+        header.addStretch()
+        self._badge = _label("Ready", "badge")
+        self._badge.setAccessibleName("Session state")
+        header.addWidget(self._badge, alignment=Qt.AlignmentFlag.AlignVCenter)
+        self._settings = QPushButton("Settings")
+        self._settings.setObjectName("settingsButton")
+        self._settings.setToolTip("Edit names and the signature image for new reports")
+        self._settings.clicked.connect(self.settings_requested.emit)
+        header.addWidget(self._settings, alignment=Qt.AlignmentFlag.AlignVCenter)
+
+        header.addSpacing(5)
+        duration_label = _label("&Duration", "controlLabel")
+        self._duration = _CaptureDurationSelector(self._load_duration())
+        duration_label.setBuddy(self._duration.lineEdit())
+        self._duration.seconds_changed.connect(lambda seconds: self._save_preference(_DURATION_SETTING, seconds))
+        header.addWidget(duration_label, alignment=Qt.AlignmentFlag.AlignVCenter)
+        header.addWidget(self._duration, alignment=Qt.AlignmentFlag.AlignVCenter)
+        outer.addLayout(header)
+
+    def _add_source_controls(self, panel):
+        source = QHBoxLayout()
+        source.setSpacing(7)
+        source_label = _label("&Input source", "controlLabel")
+        source.addWidget(source_label)
+        self._devices = QComboBox()
+        self._devices.setObjectName("deviceSelector")
+        self._devices.setAccessibleName("Input source")
+        self._devices.setMinimumContentsLength(10)
+        self._devices.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self._devices.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self._devices.currentIndexChanged.connect(self._sync_controls)
+        source_label.setBuddy(self._devices)
+        source.addWidget(self._devices, 1)
+        self._refresh = QPushButton("Refresh")
+        self._refresh.setObjectName("refreshButton")
+        self._refresh.setToolTip("Refresh available audio input devices")
+        self._refresh.clicked.connect(self.refresh_requested.emit)
+        source.addWidget(self._refresh)
+
+        source.addSpacing(6)
+        self._file = QPushButton("Open audio…")
+        self._file.setObjectName("openAudioButton")
+        self._file.clicked.connect(self._choose_file)
+        self._sample = QPushButton("Try sample")
+        self._sample.clicked.connect(self.sample_requested.emit)
+        source.addWidget(self._file)
+        source.addWidget(self._sample)
+
+        self._beep = QCheckBox("Sound alerts")
+        self._beep.setAccessibleName("Beep on cough detection")
+        self._beep.setToolTip("Play a beep at the start of each detected event")
+        self._beep.setChecked(True)
+        source.addWidget(self._beep)
+        panel.addLayout(source)
+
+    def _add_streams(self, panel):
+        columns = QHBoxLayout()
+        columns.setSpacing(10)
+        self._waveform, source = self._scope(
+            "Source Stream", "RAW INPUT", "sourceWaveform", "Waiting for audio", CLINICAL_LIGHT.source_trace,
+        )
+        self._processed, processed = self._scope(
+            "Processed Stream", "FILTERED AUDIO", "processedWaveform", "Waiting for processed audio",
+            CLINICAL_LIGHT.processed_trace,
+        )
+        columns.addWidget(source, 1)
+        columns.addWidget(processed, 1)
+
+        sensor, details = _panel("sensor", (10, 10, 10, 9), 6)
+        sensor.setFixedWidth(117)
+        details.addWidget(_label("Processing", "metricTitle"))
+        state_row = QHBoxLayout()
+        state_row.setSpacing(3)
+        self._lamp = ProcessingLamp()
+        self._lamp.setObjectName("processingLed")
+        self._lamp_state = _label("Standby", "small")
+        state_row.addWidget(self._lamp)
+        state_row.addWidget(self._lamp_state, 1)
+        details.addLayout(state_row)
+        details.addSpacing(2)
+        details.addWidget(_label("Amplitude", "metricTitle"))
+        self._meter = AmplitudeMeter()
+        self._meter.setObjectName("amplitudeMeter")
+        details.addWidget(self._meter, 1)
+        details.addWidget(_label("SOURCE dBFS", "eyebrow"), alignment=Qt.AlignmentFlag.AlignHCenter)
+        columns.addWidget(sensor)
+        panel.addLayout(columns, 1)
+
+    def _scope(self, title, detail, name, message, color):
+        frame, layout = _panel("scope", (9, 7, 9, 9), 6)
+        heading = QHBoxLayout()
+        heading.setContentsMargins(3, 0, 3, 0)
+        heading.addWidget(_label(title, "plotTitle"))
+        heading.addStretch()
+        heading.addWidget(_label(detail, "eyebrow"))
+        layout.addLayout(heading)
+        plot = WaveformDisplay(name=f"{title} waveform", empty_text=message, color=color)
+        plot.setObjectName(name)
+        layout.addWidget(plot, 1)
+        return plot, frame
+
+    def _add_readouts(self, panel):
+        readouts = QHBoxLayout()
+        readouts.setSpacing(10)
+        controls, transport = _panel("transport", (10, 8, 10, 8), 6)
+        controls.setMinimumWidth(142)
+        transport.addWidget(_label("Input capture", "metricTitle"))
+        transport.addStretch()
+        self._start = QPushButton("&Start")
+        self._start.setObjectName("startButton")
+        self._start.setAccessibleName("Start input capture")
+        self._start.setToolTip("Start recording from the selected audio input")
+        self._start.clicked.connect(lambda: self.start_requested.emit(self._devices.currentData()))
+        self._stop = QPushButton("S&top")
+        self._stop.setObjectName("stopButton")
+        self._stop.setAccessibleName("Stop audio session")
+        self._stop.clicked.connect(self.stop_requested.emit)
+        actions = QHBoxLayout()
+        actions.setSpacing(5)
+        actions.addWidget(self._start, 1)
+        actions.addWidget(self._stop, 1)
+        transport.addLayout(actions)
+        transport.addStretch()
+        readouts.addWidget(controls, 1)
+
+        self._elapsed, elapsed, elapsed_layout = self._readout(
+            "Elapsed recording", "elapsedValue", "00:00", "Elapsed recording time in minutes and seconds",
+        )
+        self._elapsed.setText("00:00")
+        elapsed_layout.addWidget(_label("Minutes : seconds", "small"))
+        readouts.addWidget(elapsed, 1)
+
+        self._peak_score, peak, peak_layout = self._readout(
+            "Detection %", "peakValue", "000.0%", "Peak acoustic cough score for this session",
+        )
+        self._score = _label("—", "liveValue")
+        self._score.setObjectName("scoreValue")
+        self._score.setAccessibleName("Current cough score")
+        peak_layout.addLayout(self._metric_detail("Peak score  ·  Current", self._score))
+        readouts.addWidget(peak, 1)
+
+        self._coverage, coverage, coverage_layout = self._readout(
+            "Cough in Recording %", "coverageValue", "000.0%",
+            "Share of recorded time flagged by the cough model",
+        )
+        self._event_count = _label("0", "liveValue")
+        self._event_count.setObjectName("eventValue")
+        self._event_count.setAccessibleName("Detected event count")
+        coverage_layout.addLayout(self._metric_detail("Detected events", self._event_count))
+        readouts.addWidget(coverage, 1)
+
+        self._reports = QPushButton("Show &reports")
+        self._reports.setObjectName("showReportsButton")
+        self._reports.setAccessibleName("Show session reports")
+        self._reports.setToolTip("Open the saved session history")
+        self._reports.setFixedWidth(117)
+        self._reports.clicked.connect(self.report_history_requested.emit)
+        readouts.addWidget(self._reports, alignment=Qt.AlignmentFlag.AlignBottom)
+        panel.addLayout(readouts)
+
+    def _readout(self, title, name, format_hint, accessibility_text):
+        frame, layout = _panel("readout", (9, 7, 9, 7), 5)
+        layout.addWidget(_label(title, "metricTitle"))
+        value = SevenSegmentDisplay(accessibility_text, placeholder=format_hint)
+        value.setObjectName(name)
+        value.setToolTip(accessibility_text)
+        layout.addWidget(value)
+        return value, frame, layout
+
+    def _metric_detail(self, title, value):
+        detail = QHBoxLayout()
+        detail.setSpacing(5)
+        detail.addWidget(_label(title, "small"))
+        detail.addWidget(value)
+        detail.addStretch()
+        return detail
+
+    def _add_footer(self, outer):
+        footer = QHBoxLayout()
         self._status = _label("", "muted")
         self._status.setObjectName("sessionStatus")
-        self._status.setWordWrap(True)
-        outer.addWidget(self._status)
-        self._add_menus()
-        self.setStyleSheet(STYLE)
-        self.set_devices([])
-        self.set_model("the model", 0.5)
-        self.set_status("Choose a microphone or open an audio file.")
+        self._status.setMinimumWidth(60)
+        self._status.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        footer.addWidget(self._status, 1)
+        self._model_line = _label("", "small")
+        footer.addWidget(self._model_line)
+        outer.addLayout(footer)
+
+    def _set_tab_order(self):
+        controls = (self._settings, self._duration, self._devices, self._refresh, self._file, self._sample,
+                    self._beep, self._start, self._stop, self._reports)
+        for first, second in zip(controls, controls[1:]):
+            self.setTabOrder(first, second)
 
     def _add_menus(self):
         menu_bar = self.menuBar()
@@ -322,7 +431,10 @@ class Dashboard(QMainWindow):
         self._open_action = _menu_action(file_menu, "&Open Audio…", self._file.click,
                                          shortcut=QKeySequence.StandardKey.Open, name="openAudioAction")
         self._sample_action = _menu_action(file_menu, "&Try Sample", self._sample.click, name="trySampleAction")
+        _menu_action(file_menu, "Show &Reports", self.report_history_requested.emit, name="showReportsAction")
         file_menu.addSeparator()
+        self._save_audio_action = _menu_action(file_menu, "&Save Raw Audio…", self.save_audio_requested.emit,
+                                               shortcut=QKeySequence.StandardKey.Save, name="saveRawAudioAction")
         export = file_menu.addMenu("&Export")
         self._export_action = _menu_action(export, "Session Report as &PDF…", self.export_report_requested.emit,
                                            shortcut="Ctrl+Shift+E", name="exportSessionReportAction")
@@ -332,8 +444,22 @@ class Dashboard(QMainWindow):
         edit = menu_bar.addMenu("&Edit")
         self._copy_action = _menu_action(edit, "&Copy Session Summary", self.copy_summary_requested.emit,
                                          name="copySessionSummaryAction")
+        _menu_action(edit, "Report &Settings…", self.settings_requested.emit, name="reportSettingsAction")
 
         view = menu_bar.addMenu("&View")
+        profile_menu = view.addMenu("Display &Profile")
+        profiles = QActionGroup(profile_menu)
+        profiles.setExclusive(True)
+        self._profile_actions = {}
+        for profile in DISPLAY_PROFILES.values():
+            action = profile_menu.addAction(profile.title)
+            action.setCheckable(True)
+            action.setData(profile.key)
+            action.setObjectName(profile.key)
+            profiles.addAction(action)
+            self._profile_actions[profile.key] = action
+        profiles.triggered.connect(lambda action: self._select_display_profile(action.data()))
+        view.addSeparator()
         self._refresh_action = _menu_action(view, "&Refresh Audio Inputs", self._refresh.click,
                                             name="refreshInputsAction")
         self._full_screen = _menu_action(view, "&Full Screen", self._toggle_full_screen, shortcut="F11")
@@ -345,6 +471,29 @@ class Dashboard(QMainWindow):
         support = menu_bar.addMenu("&Support")
         _menu_action(support, "&Microphone Help", self._show_microphone_help)
         self.set_report_available(False)
+
+    def _select_display_profile(self, key: str):
+        self._apply_display_profile(DISPLAY_PROFILES[key])
+        self._save_preference(_PROFILE_SETTING, key)
+
+    def _apply_display_profile(self, profile: DisplayProfile):
+        colors = profile.controls
+        palette = self.palette()
+        for role, name in (
+            (QPalette.ColorRole.Window, "window"), (QPalette.ColorRole.WindowText, "text"),
+            (QPalette.ColorRole.Base, "panel"), (QPalette.ColorRole.Text, "text"),
+            (QPalette.ColorRole.Button, "panel"), (QPalette.ColorRole.ButtonText, "text"),
+            (QPalette.ColorRole.Highlight, "primary"), (QPalette.ColorRole.HighlightedText, "primary_text"),
+        ):
+            palette.setColor(role, QColor(colors[name]))
+        self.setPalette(palette)
+        self.setStyleSheet(profile.style_sheet())
+        self._mark.set_colors(colors["primary"], colors["primary_text"])
+        self._waveform.set_display_colors(profile.instruments, profile.source_trace)
+        self._processed.set_display_colors(profile.instruments, profile.processed_trace)
+        for widget in (self._meter, self._elapsed, self._peak_score, self._coverage):
+            widget.set_display_colors(profile.instruments)
+        self._profile_actions[profile.key].setChecked(True)
 
     def _toggle_full_screen(self):
         self.setWindowState(self.windowState() ^ Qt.WindowState.WindowFullScreen)
@@ -358,16 +507,19 @@ class Dashboard(QMainWindow):
         self._message(
             "Analysis Procedure",
             f"{self._model_line.text()}\n\n"
-            "The percentage is the model’s acoustic cough score for each audio window. "
-            "The event line marks the threshold for grouping detections. "
-            "Crying and other sounds can also trigger detections.",
+            "The Source Stream shows recorded audio. The Processed Stream shows filtered audio before "
+            "it is resampled for the model. "
+            "Detection % is the highest cough score in the session. Cough in Recording % is the share of "
+            "recorded time the model flagged at the event threshold. Crying and other sounds can trigger detections."
+            "\n\nDuration applies to the selected input device and the demo. Choose Continue to record until Stop. "
+            "The demo repeats as needed.",
         )
 
     def _show_about(self):
         self._message(
             "About CoughLens",
-            "CoughLens displays cough-like sound activity from a microphone or audio file. "
-            "Analysis runs locally. The score has no clinical interpretation.",
+            "CoughLens displays cough-like sound activity from a microphone or audio file. Analysis runs locally. "
+            "The model scores acoustic events.",
         )
 
     def _show_microphone_help(self):
@@ -375,7 +527,7 @@ class Dashboard(QMainWindow):
             "Microphone Help",
             "On Windows, open Settings → Privacy & security → Microphone and allow desktop apps to access it. "
             "In Settings → System → Sound, check that your device appears under Input.\n\n"
-            "In CoughLens, select View → Refresh Audio Inputs, choose your microphone, and select Start mic.",
+            "In CoughLens, select View → Refresh Audio Inputs, choose your microphone, and select Start.",
         )
 
     def _message(self, title: str, message: str, icon=QMessageBox.Icon.Information):
@@ -383,156 +535,6 @@ class Dashboard(QMainWindow):
         box.setTextFormat(Qt.TextFormat.PlainText)
         box.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         box.exec()
-
-    def _add_header(self, outer):
-        header = QHBoxLayout()
-        header.setSpacing(12)
-        header.addWidget(_PulseMark())
-        brand = QVBoxLayout()
-        brand.setSpacing(0)
-        brand.addWidget(_label("CoughLens", "title"))
-        brand.addWidget(_label("Infant cough audio monitor", "muted"))
-        header.addLayout(brand)
-        header.addStretch()
-        self._badge = _label("READY", "badge")
-        header.addWidget(self._badge, alignment=Qt.AlignmentFlag.AlignVCenter)
-        outer.addLayout(header)
-
-    def _add_plots(self, columns):
-        plots = QVBoxLayout()
-        plots.setSpacing(12)
-        columns.addLayout(plots, 1)
-
-        waveform_panel, waveform = _panel(self)
-        wave_header = QHBoxLayout()
-        wave_header.addWidget(_label("Audio waveform", "plotTitle"))
-        wave_header.addStretch()
-        wave_header.addWidget(_label("NORMALIZED LEVEL", "plotHint"))
-        waveform.addLayout(wave_header)
-        self._waveform = _MonitorPlot()
-        waveform.addWidget(self._waveform, 1)
-        plots.addWidget(waveform_panel, 3)
-
-        score_panel, score = _panel(self)
-        score_header = QHBoxLayout()
-        score_header.addWidget(_label("Cough score trend", "plotTitle"))
-        score_header.addStretch()
-        self._threshold_label = _label("", "plotHint")
-        score_header.addWidget(self._threshold_label)
-        score.addLayout(score_header)
-        self._trend = _MonitorPlot(score=True)
-        score.addWidget(self._trend, 1)
-        plots.addWidget(score_panel, 2)
-
-    def _add_sidebar(self, columns):
-        sidebar = QWidget()
-        sidebar.setObjectName("controlsSidebar")
-        side = QVBoxLayout(sidebar)
-        side.setContentsMargins(0, 0, 0, 0)
-        side.setSpacing(10)
-        self._add_summary(side)
-        self._add_controls(side)
-        self._add_method(side)
-        side.addStretch()
-        scroll = QScrollArea()
-        scroll.setObjectName("controlsScroll")
-        scroll.setFrameShape(QFrame.Shape.NoFrame)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        scroll.setWidgetResizable(True)
-        scroll.setFixedWidth(292)
-        scroll.setWidget(sidebar)
-        columns.addWidget(scroll)
-
-    def _add_summary(self, side):
-        panel, summary = _panel(self)
-        summary.setSpacing(4)
-        summary.addWidget(_label("CURRENT COUGH SCORE", "eyebrow"))
-        self._score = _label("—", "score")
-        self._score.setObjectName("scoreValue")
-        summary.addWidget(self._score)
-        self._score_state = _label("Awaiting audio", "scoreState")
-        summary.addWidget(self._score_state)
-        self._meter = QProgressBar()
-        self._meter.setRange(0, 1000)
-        self._meter.setValue(0)
-        self._meter.setTextVisible(False)
-        self._meter.setFixedHeight(6)
-        self._meter.setAccessibleName("Current cough score")
-        summary.addSpacing(4)
-        summary.addWidget(self._meter)
-        summary.addSpacing(6)
-
-        self._event_count = _label("0", "count")
-        self._event_count.setObjectName("eventValue")
-        self._peak_score = _label("—", "count")
-        self._peak_score.setObjectName("peakValue")
-        metrics = QHBoxLayout()
-        for title, value in (("SESSION EVENTS", self._event_count), ("PEAK SCORE", self._peak_score)):
-            metric = QVBoxLayout()
-            metric.setSpacing(0)
-            metric.addWidget(_label(title, "eyebrow"))
-            metric.addWidget(value)
-            metrics.addLayout(metric, 1)
-        summary.addLayout(metrics)
-        side.addWidget(panel)
-
-    def _add_controls(self, side):
-        panel, controls = _panel(self)
-        header = QHBoxLayout()
-        header.addWidget(_label("Audio input", "section"))
-        header.addStretch()
-        self._refresh = QPushButton("Refresh")
-        self._refresh.setObjectName("refreshButton")
-        self._refresh.setToolTip("Refresh the list of microphone inputs")
-        self._refresh.clicked.connect(self.refresh_requested.emit)
-        header.addWidget(self._refresh)
-        controls.addLayout(header)
-
-        self._devices = QComboBox()
-        self._devices.setObjectName("deviceSelector")
-        self._devices.setAccessibleName("Microphone input device")
-        self._devices.setMinimumContentsLength(14)
-        self._devices.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-        self._devices.currentIndexChanged.connect(self._sync_controls)
-        controls.addWidget(self._devices)
-
-        live_row = QHBoxLayout()
-        self._start = QPushButton("Start mic")
-        self._start.setObjectName("startButton")
-        self._start.clicked.connect(lambda: self.start_requested.emit(self._devices.currentData()))
-        self._stop = QPushButton("Stop")
-        self._stop.setObjectName("stopButton")
-        self._stop.clicked.connect(self.stop_requested.emit)
-        live_row.addWidget(self._start, 1)
-        live_row.addWidget(self._stop, 1)
-        controls.addLayout(live_row)
-
-        file_row = QHBoxLayout()
-        self._file = QPushButton("Open audio…")
-        self._file.setObjectName("openAudioButton")
-        self._file.clicked.connect(self._choose_file)
-        self._sample = QPushButton("Try sample")
-        self._sample.clicked.connect(self.sample_requested.emit)
-        file_row.addWidget(self._file, 1)
-        file_row.addWidget(self._sample, 1)
-        controls.addLayout(file_row)
-
-        self._beep = QCheckBox("Beep on cough detection")
-        self._beep.setChecked(True)
-        controls.addWidget(self._beep)
-        side.addWidget(panel)
-
-    def _add_method(self, side):
-        panel, method = _panel(self)
-        method.setSpacing(5)
-        method.addWidget(_label("Analysis procedure", "section"))
-        self._model_line = _label("", "hint")
-        self._model_line.setWordWrap(True)
-        method.addWidget(self._model_line)
-        scope = _label("Sound detection only. No severity or diagnosis.", "hint")
-        scope.setWordWrap(True)
-        method.addWidget(scope)
-        side.addWidget(panel)
 
     def _choose_file(self):
         path, _ = QFileDialog.getOpenFileName(
@@ -547,6 +549,7 @@ class Dashboard(QMainWindow):
         has_device = self._devices.currentData() is not None
         self._devices.setToolTip(self._devices.currentText())
         self._devices.setEnabled(idle and has_device)
+        self._duration.setEnabled(idle)
         self._start.setEnabled(idle and has_device)
         self._stop.setEnabled(self._active and self._badge.property("state") != "stopping")
         self._refresh.setEnabled(idle)
@@ -555,10 +558,11 @@ class Dashboard(QMainWindow):
         self._refresh_action.setEnabled(self._refresh.isEnabled())
         self._open_action.setEnabled(self._file.isEnabled())
         self._sample_action.setEnabled(self._sample.isEnabled())
+        self._save_audio_action.setEnabled(idle and self._audio_save_available)
 
-    ## @brief Replace the available microphone choices and preserve a selected device when possible.
-    # @param devices An iterable of objects exposing index and label, or (index, label) pairs.
-    # @param default_index Preferred native index when the existing selection is unavailable.
+    ## @brief Replace microphone choices while preserving the selected device when possible.
+    # @param devices Objects exposing index and label, or (index, label) pairs.
+    # @param default_index Preferred index when the current device is unavailable.
     def set_devices(self, devices, default_index=None):
         previous = self._devices.currentData()
         self._devices.blockSignals(True)
@@ -576,10 +580,14 @@ class Dashboard(QMainWindow):
         self._devices.blockSignals(False)
         self._sync_controls()
 
+    ## @brief Return the duration in seconds, or None for capture until stopped.
+    def capture_duration_seconds(self) -> int | None:
+        return self._duration.seconds() or None
+
     ## @brief Enable the sample replay control when its audio file is available.
     def set_sample_available(self, available: bool):
         self._sample_available = available
-        self._sample.setToolTip("Run the published example" if available else "The example file is unavailable")
+        self._sample.setToolTip("Analyze the example recording" if available else "The example file is unavailable")
         self._sync_controls()
 
     ## @brief Set availability for the PDF export and clipboard summary commands.
@@ -587,110 +595,143 @@ class Dashboard(QMainWindow):
         self._export_action.setEnabled(available)
         self._copy_action.setEnabled(available)
 
+    ## @brief Enable raw audio export when a captured source is available and capture is idle.
+    def set_audio_save_available(self, available: bool):
+        self._audio_save_available = available
+        self._save_audio_action.setEnabled(available and not self._active)
+
     ## @brief Prompt for a confirmed local PDF filename, or return None on cancellation.
     # @param suggested Suggested filename or absolute path for the report.
     def choose_report_path(self, suggested: str) -> str | None:
+        return self._choose_save_path(suggested, "Save Session Report as PDF", "PDF files (*.pdf)", "pdf")
+
+    ## @brief Prompt for a confirmed local WAV filename, or return None on cancellation.
+    # @param suggested Suggested filename or absolute path for exporting captured source audio.
+    def choose_audio_save_path(self, suggested: str) -> str | None:
+        return self._choose_save_path(suggested, "Save Raw Audio", "WAV files (*.wav)", "wav")
+
+    def _choose_save_path(self, suggested: str, title: str, name_filter: str, extension: str) -> str | None:
         documents = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DocumentsLocation)
-        dialog = QFileDialog(self, "Save Session Report as PDF", documents, "PDF files (*.pdf)")
+        dialog = QFileDialog(self, title, documents, name_filter)
         dialog.setAcceptMode(QFileDialog.AcceptMode.AcceptSave)
         dialog.setFileMode(QFileDialog.FileMode.AnyFile)
-        dialog.setDefaultSuffix("pdf")
+        dialog.setDefaultSuffix(extension)
         dialog.selectFile(suggested)
         try:
             while dialog.exec() == QDialog.DialogCode.Accepted:
                 path = Path(dialog.selectedFiles()[0])
-                if path.suffix.lower() == ".pdf":
+                if path.suffix.lower() == f".{extension}":
                     return str(path)
-                # Let the dialog confirm the corrected target, including any overwrite.
-                dialog.setWindowTitle("Confirm PDF File Name")
-                dialog.selectFile(str(path.with_suffix(".pdf")))
+                dialog.setWindowTitle(f"Confirm {extension.upper()} File Name")
+                dialog.selectFile(str(path.with_suffix(f".{extension}")))
             return None
         finally:
             dialog.deleteLater()
 
-    ## @brief Confirm the saved PDF location without changing the monitor's session status.
+    ## @brief Confirm a saved PDF without changing the session state.
     def show_report_saved(self, path: str | Path):
         self._message("Session Report Saved", f"Saved the PDF report at\n{path}")
 
-    ## @brief Display an export failure without changing the monitor's session status.
+    ## @brief Present a PDF export failure without changing the session state.
     def show_report_error(self, message: str):
         self._message("Could Not Save Session Report", message, QMessageBox.Icon.Warning)
 
-    ## @brief Display the model name, fractional event threshold, and inference sample rate.
-    def set_model(self, name: str, threshold: float, sample_rate: int = 16000):
-        self._threshold_label.setText(f"EVENT LINE  {threshold:.1%}".replace(".0%", "%"))
-        self._trend.set_threshold(threshold)
-        rate = f"{sample_rate / 1000:g} kHz"
-        self._model_line.setText(f"Capture audio → resample to mono {rate} → score with {name} → count events.")
+    ## @brief Confirm a saved WAV without changing the session state.
+    def show_audio_saved(self, path: str | Path):
+        self._message("Raw Audio Saved", f"Saved the WAV file at\n{path}")
 
-    ## @brief Reset plots and event counters before opening a new source.
+    ## @brief Show why writing the raw source audio failed.
+    def show_audio_save_error(self, message: str):
+        self._message("Could Not Save Raw Audio", message, QMessageBox.Icon.Warning)
+
+    ## @brief Present model metadata and the model input rate in the monitor.
+    def set_model(self, name: str, threshold: float, sample_rate: int = 16000):
+        threshold_text = f"{threshold:.1%}".replace(".0%", "%")
+        rate = f"{sample_rate / 1000:g} kHz"
+        self._model_line.setText(f"{name}  ·  Model input {rate}  ·  Event threshold {threshold_text}")
+
+    ## @brief Reset instruments and metrics before opening a new source.
     def begin_session(self, source: str):
         self.set_report_available(False)
         self._audio_time = 0.0
         self._peak = 0.0
-        self._trend.clear()
         self._waveform.clear()
+        self._processed.clear()
+        self._elapsed.setText("00:00")
+        self._meter.set_rms(0.0)
         self._score.setText("—")
-        self._score_state.setText("Awaiting audio")
-        _property(self._score_state, "detected", False)
-        self._meter.setValue(0)
+        _property(self._score, "detected", False)
         self._event_count.setText("0")
         self._peak_score.setText("—")
+        self.set_cough_coverage(None)
         self.set_status(f"Opening {source}…", "starting")
 
-    ## @brief Update the session message, status badge, and availability of audio controls.
-    # @param state Ready, starting, listening, replaying, stopping, error, or complete.
+    ## @brief Set the session message, processing lamp, and source availability.
+    # @param state Ready, starting, listening, replaying, stopping, stopped, error, or complete.
     def set_status(self, message: str, state: str = "ready"):
         self._active = state in {"starting", "listening", "replaying", "stopping"}
-        self._badge.setText(state.upper())
+        self._badge.setText(state.capitalize())
         _property(self._badge, "state", state)
         self._status.setText(message)
+        self._status.setToolTip(message)
         _property(self._status, "state", state)
+        self._lamp.set_state(state)
+        self._lamp_state.setText({"ready": "Standby", "listening": "Listening", "replaying": "Analyzing"}
+                                 .get(state, state.capitalize()))
         self._sync_controls()
 
-    ## @brief Plot a mono, normalized waveform block at its original sampling rate.
-    # @param samples A contiguous block of mono float audio.
+    ## @brief Update the raw plot, elapsed time, and RMS amplitude using source frames.
+    # @param samples Block of normalized mono audio.
     # @param sample_rate Original sampling rate in Hz.
     def append_waveform(self, samples: np.ndarray, sample_rate: int):
-        if len(samples) == 0:
+        if not samples.size or sample_rate <= 0:
             return
-        step = max(1, round(sample_rate / 320))
-        offsets = np.arange(0, len(samples), step)
-        low = np.clip(np.minimum.reduceat(samples, offsets), -1.0, 1.0)
-        high = np.clip(np.maximum.reduceat(samples, offsets), -1.0, 1.0)
-        times = self._audio_time + offsets / sample_rate
-        self._audio_time += len(samples) / sample_rate
-        self._waveform.add(zip(times, low, high), self._audio_time)
-        self._trend.add((), self._audio_time)
+        self._audio_time = self._waveform.append(samples, sample_rate)
+        self._waveform.set_cursor(self._audio_time)
+        self._processed.set_cursor(self._audio_time)
+        minutes, seconds = divmod(floor(self._audio_time), 60)
+        elapsed = f"{minutes:02}:{seconds:02}"
+        if self._elapsed.text() != elapsed:
+            self._elapsed.setText(elapsed)
+        self._meter.set_rms(float(np.sqrt(np.mean(np.square(samples, dtype=np.float64)))))
 
-    ## @brief Plot an analysis score and update the session's acoustic event count.
-    # @param timestamp Audio time in seconds since the beginning of this session.
-    # @param score Model score as a fraction from zero through one.
-    # @param event_count Number of detected acoustic events in this session.
-    # @param detected True when a cough-like event is active.
+    ## @brief Update the model-input plot at its own sample rate on the source timeline.
+    # @param samples Block of filtered mono audio before model window resampling.
+    # @param sample_rate Filtered stream sampling rate in Hz.
+    def append_processed_waveform(self, samples: np.ndarray, sample_rate: int):
+        self._processed.append(samples, sample_rate)
+        self._processed.set_cursor(self._audio_time)
+
+    ## @brief Update the session peak, current score, and model event count.
     def update_result(self, timestamp: float, score: float, event_count: int, detected: bool):
-        score = min(max(score, 0.0), 1.0)
-        self._trend.add(((timestamp, score, score),), timestamp)
+        score = min(max(score, 0.0), 1.0) if isfinite(score) else 0.0
         self._score.setText(f"{score:.1%}")
-        self._meter.setValue(round(score * 1000))
         self._event_count.setText(str(event_count))
         self._peak = max(self._peak, score)
         self._peak_score.setText(f"{self._peak:.1%}")
-        self._score_state.setText("Cough-like event active" if detected else "Below event threshold")
-        _property(self._score_state, "detected", detected)
+        _property(self._score, "detected", detected)
 
-    ## @brief Release the source controls and retain the most recent plot and score.
+    ## @brief Set the share of recorded time flagged by the model, or None before a measurement.
+    def set_cough_coverage(self, fraction: float | None):
+        if fraction is None or not isfinite(fraction):
+            self._coverage.setText("—")
+        else:
+            self._coverage.setText(f"{min(max(fraction, 0.0), 1.0):.1%}")
+
+    ## @brief Settle the amplitude meter, retain session data, and unlock the source controls.
     def finish_session(self, message: str, state: str = "ready"):
-        self.set_status(message, state)
+        self._meter.set_rms(0.0)
+        self.set_status(message, "stopped" if state == "ready" else state)
 
     ## @brief Return True if acoustic event beeps are enabled.
     def beep_enabled(self) -> bool:
         return self._beep.isChecked()
 
-    ## @brief Set the beep toggle to the requested initial or application preference.
+    ## @brief Set the beep toggle to the requested preference.
     def set_beep_enabled(self, enabled: bool):
         self._beep.setChecked(enabled)
 
     def closeEvent(self, event):
+        self._lamp.set_state("ready")
         self.closing.emit()
         super().closeEvent(event)

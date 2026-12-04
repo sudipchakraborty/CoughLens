@@ -22,3 +22,31 @@
 
 - Reviewed the source, tests, launcher, and documentation for publication to `origin/main`. The virtual environment, YAMNet weights, downloaded audio, and Python caches stay local.
 - Reran all 28 tests, dependency consistency checks, Python compilation, and batch scoring for the three public demo clips. All checks completed successfully.
+
+## 2026-12-04 · Timed recording dashboard and report history
+
+- Rebuilt the desktop dashboard around synchronized original and filtered waveforms, an RMS amplitude bar, red seven-segment readouts, and a processing indicator. Microphone capture defaults to an editable 30 seconds, ends at the requested sample count, and leaves the session results visible. The indicator flashes red twice per second while processing and stays green after completion.
+- Added a reusable streaming band-pass filter shared by the desktop and batch scoring paths. The processed waveform shows the filtered samples passed to the analyzer before model-rate conversion. Detection % shows the session peak. Cough in Recording % counts the share of audio covered by above-threshold model windows, without counting overlaps twice. Exact PCM duration keeps the end-of-recording score on the report trend.
+- Completed sessions now save one-page A4 PDFs in the project-local `reports/` folder, which Git ignores. Show reports opens the local history with a zoomable preview, native print dialog, and Save as PDF for the selected document. The reusable report store accepts a caller-selected directory. Reports contain acoustic summary data and no recordings.
+- Verified timed auto-stop using an injected microphone source, with the filtered samples compared to the classifier input. Replayed a bundled child-cough recording in the native Windows dashboard and inspected its saved A4 preview. It reached a 95.7% peak score, 85.3% recorded coverage, and one event. The newborn-cry control still produced one false detection with the filter enabled.
+- All 53 automated tests passed. Verified the system Print dialog and an A4 print to PDF. The Windows launcher now writes the dependency checksum directly as ASCII. Verified a dependency refresh followed by a responsive dashboard window.
+
+## 2026-12-04 · Report settings and signature image
+
+- Added a Settings page for patient, doctor, laboratory, and verifier names. It can import, preview, or remove a PNG or JPEG signature. Saved names and normalized signature PNG data live together in an atomic UTF-8 `settings.json` beside the launcher. The settings file and its temporary writes are Git-ignored.
+- Bound saved settings to each scan when it starts. The report records the time at which the audio source opens and the exact analyzed duration. New one-page A4 PDFs include the names, measured time and duration, and the embedded signature image. Renaming a patient or replacing the signature only affects future scans. Older PDFs keep their original contents.
+- All 76 tests passed. Verified Settings save and reopen in a native Windows window, then replayed a bundled recording with YAMNet and visually inspected the A4 report with all fields and an embedded test signature. The saved signature still appeared after the imported test image was removed.
+
+## 2026-12-04 · Display profiles, capture modes, and report references
+
+- Added Clinical Light and Clinical Dark under View → Display Profile. The dashboard now labels the controls Input source and Input capture. The top-right duration control accepts presets of 10, 20, 30, and 60 seconds, custom durations, or Continue. The selected profile and duration persist in the project-local `ui-preferences.ini`.
+- Try sample now loops the demo for the selected duration and labels its report as demo audio. Continue runs live input or a demo until Stop, which saves a report if the session produced a score. Ordinary file replay still analyzes the selected recording to its end.
+- Added File → Save Raw Audio. The reusable capture spool holds the latest unfiltered mono audio locally at its original rate and exports float32 WAV or RF64 for very large captures. Temporary audio is released when the next session begins or the app closes. A spool failure leaves analysis available.
+- Added editable acoustic reference limits and a separate reviewer comment to Settings. A4 reports show the measured coverage, its configured interval, and a matching recording descriptor. Reports present symptom-based safety guidance separately from the acoustic measurements and any reviewer-entered comment.
+- All 102 automated tests passed. Verified both profiles in native Windows, reopened the saved profile and duration, ran a 10.00-second LiteRT demo, and compared all 480,000 exported float32 frames with the repeated input. Inspected the resulting A4 PDF with custom reference limits and a reviewer note. Automated checks also covered Continue through Stop and raw storage failure recovery.
+
+## 2026-12-04 · Windows executable and desktop shortcut
+
+- Added a reproducible Windows packaging build for `dist/CoughLens/CoughLens.exe`. The distribution includes the Python and Qt runtime, pinned YAMNet model, and the three pinned public demo clips. Its `_internal/` directory must travel with the executable.
+- Added a desktop shortcut installer that targets the executable directly. It passes the project directory so existing settings, display preferences, and report history are available in the packaged app. Direct executable launches default to the Windows user's local app data directory. Build output and private runtime data are Git-ignored.
+- All 103 source tests passed. With only Windows system folders on its PATH, the packaged app ran YAMNet on the bundled demo, saved an A4 report, and opened it in the native PDF preview. Verified the bundled LiteRT thread runtime and PDFium DLL loaded from the package. Installed and launched the actual Desktop shortcut and confirmed the packaged dashboard responded.

@@ -26,6 +26,7 @@ def _score(paths: list[Path]) -> int:
     from .analysis import StreamAnalyzer
     from .audio import AudioSourceError, FileSource
     from .engine import CoughEngine
+    from .preprocessing import AudioPreprocessor
     from .samples import SAMPLE_DIRECTORY, SAMPLES
 
     model = CoughEngine()
@@ -38,6 +39,7 @@ def _score(paths: list[Path]) -> int:
         try:
             source.start()
             analyzer = StreamAnalyzer(model, source.sample_rate)
+            preprocessor = AudioPreprocessor(source.sample_rate)
             frames_read = 0
             points = []
             while True:
@@ -47,7 +49,7 @@ def _score(paths: list[Path]) -> int:
                     points.extend(analyzer.finish())
                     break
                 frames_read += frames.size
-                points.extend(analyzer.push(frames))
+                points.extend(analyzer.push(preprocessor.process(frames)))
             if not points:
                 raise ValueError("The file contains no audio frames.")
             peak = max(points, key=lambda point: point.score)
@@ -73,6 +75,7 @@ def main(argv: list[str] | None = None) -> int:
     run = commands.add_parser("run", help="Open the desktop dashboard")
     run.add_argument("--audio", type=Path, help="Analyze this recording on launch")
     run.add_argument("--mute", action="store_true", help="Start with sound alerts turned off")
+    run.add_argument("--data-dir", type=Path, help="Directory for local preferences, settings, and reports")
     args = parser.parse_args(argv)
     try:
         if args.command == "setup":
@@ -81,7 +84,8 @@ def main(argv: list[str] | None = None) -> int:
             return _score(args.files)
         from .app import run_dashboard
 
-        return run_dashboard(getattr(args, "audio", None), mute=getattr(args, "mute", False))
+        return run_dashboard(getattr(args, "audio", None), mute=getattr(args, "mute", False),
+                             data_directory=getattr(args, "data_dir", None))
     except (OSError, ImportError, RuntimeError, ValueError) as error:
         print(f"CoughLens could not start or finish this operation. {error}", file=sys.stderr)
         return 1

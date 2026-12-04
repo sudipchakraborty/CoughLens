@@ -1,5 +1,11 @@
 /.venv/
+/build/
+/dist/
 /models/
 /samples/
+/reports/
+/settings.json
+/.settings.json.*.tmp
+/ui-preferences.ini
 __pycache__/
 *.py[cod]

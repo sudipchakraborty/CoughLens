@@ -55,6 +55,31 @@ class AudioFileTests(unittest.TestCase):
         with patch("coughlens.audio.time.monotonic", return_value=5.1):
             self.assertEqual(source.read(timeout=0).shape, (30,))
 
+    def test_loop_replays_file_from_its_start_at_the_next_due_time(self):
+        sf.write(self.path, [0.125, 0.25, -0.5], 8, subtype="FLOAT")
+        source = FileSource(self.path, block_ms=250, loop=True)
+        self.addCleanup(source.close)
+
+        with patch("coughlens.audio.time.monotonic", return_value=5.0) as clock:
+            source.start()
+            np.testing.assert_array_equal(source.read(timeout=0), [0.125, 0.25])
+            clock.return_value = 5.25
+            np.testing.assert_array_equal(source.read(timeout=0), [-0.5])
+            clock.return_value = 5.374
+            self.assertIsNone(source.read(timeout=0))
+            clock.return_value = 5.375
+            np.testing.assert_array_equal(source.read(timeout=0), [0.125, 0.25])
+            self.assertIsNone(source.read(timeout=0))
+
+    def test_empty_looping_source_reaches_end_of_file(self):
+        sf.write(self.path, np.empty(0, dtype=np.float32), 8000, subtype="FLOAT")
+        source = FileSource(self.path, pace=False, loop=True)
+        source.start()
+        self.addCleanup(source.close)
+
+        with self.assertRaises(EOFError):
+            source.read()
+
 
 class FakeStream:
     """Keep the real adapter callback and queue outside the hardware double."""
